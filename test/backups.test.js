@@ -1,0 +1,76 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Storage } = require('../lib/storage');
+const { backup, verify, restore } = require('../lib/backups');
+const { passwordAuth, verifyPassword } = require('../lib/auth');
+
+test('offline backup and restored copy preserve credentials, folders, all revisions, URLs and reservations', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sitepaste-backup-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = path.join(root, 'live'); let storage = new Storage(data);
+  const owner = storage.createUser('alice', await passwordAuth('password123')).id;
+  const {MFA,base32}=require('../lib/mfa'), key=require('node:crypto').randomBytes(32).toString('base64'), secret=base32(require('node:crypto').randomBytes(20));
+  storage.db.prepare('UPDATE users SET email = ?, verified_at = ?, mfa_secret = ? WHERE id = ?').run('alice@example.test',new Date().toISOString(),new MFA(storage,key).encrypt(owner,secret),owner);
+  const folder = storage.createFolder(owner, 'Reports');
+  const page = storage.createPage(owner, { filename: 'one.html', content: Buffer.from('<html>one</html>') }, folder, 'Report', () => 'amber-apple-arc');
+  storage.replacePage(owner, page.id, { filename: 'two.html', content: Buffer.from('<html>two</html>') }, 1); storage.close();
+  assert.throws(() => backup(data, path.join(root, 'backups')), /Stop the service/);
+  const snapshot = backup(data, path.join(root, 'backups'), 'operator:test', true);
+  assert.equal(verify(snapshot).migration.currentPages, 1);
+  storage = new Storage(data); assert.equal(storage.db.prepare('SELECT status FROM backups').get().status, 'verified');
+  storage.replacePage(owner, page.id, { filename: 'three.html', content: Buffer.from('<html>three</html>') }, 2); storage.close();
+  const restored = restore(snapshot, path.join(root, 'restored'));
+  const copy = new Storage(restored); t.after(() => copy.close());
+  assert.equal(copy.user('alice').id, owner); assert.equal(await verifyPassword(copy.user('alice'), 'password123'), true);
+  assert.equal(copy.hosted('alice', page.slug).id, page.id); assert.equal(copy.content(copy.hosted('alice', page.slug)).toString(), '<html>two</html>');
+  assert.equal(copy.user('alice').email,'alice@example.test'); assert.ok(copy.user('alice').verified_at);
+  assert.equal(new MFA(copy,key).decrypt(owner,copy.user('alice').mfa_secret),secret);
+  assert.equal(copy.folders(owner)[0].id, folder); assert.equal(copy.revisions(owner, page.id).length, 2);
+  assert.equal(copy.db.prepare('SELECT COUNT(*) AS count FROM url_reservations').get().count, 1);
+  assert.throws(() => restore(snapshot, restored), /must not exist/);
+  const manifest = JSON.parse(fs.readFileSync(path.join(snapshot, 'manifest.json')));
+  const content = manifest.files.find(file => file.path.endsWith('.html')).path;
+  fs.appendFileSync(path.join(snapshot, 'data', content), 'tampered');
+  assert.throws(() => verify(snapshot), /checksum/);
+});
+
+test('migration rehearsal and rollback recover the exact pre-upgrade legacy snapshot', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sitepaste-rollback-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const data = path.join(root, 'live'), legacy = path.join(data, 'users', 'legacy'); fs.mkdirSync(legacy, { recursive: true });
+  const auth = await passwordAuth('legacy-password');
+  fs.writeFileSync(path.join(legacy, 'auth.json'), JSON.stringify(auth));
+  const index = JSON.stringify({ user: 'legacy', pages: [{ slug: 'old-shared-link', originalName: 'old.html', createdAt: '2025-01-01T00:00:00.000Z' }] });
+  fs.writeFileSync(path.join(legacy, 'index.json'), index); fs.writeFileSync(path.join(legacy, 'old-shared-link.html'), '<html>old shared page</html>');
+  const snapshot = path.join(root, 'pre-upgrade'); fs.cpSync(data, snapshot, { recursive: true });
+  const dry = new Storage(data, { dryRun: true }); assert.equal(dry.migration.pages, 1); dry.close();
+  assert.equal(fs.existsSync(path.join(data, 'sitepaste.sqlite')), false);
+  const migrated = new Storage(data); const page = migrated.hosted('legacy', 'old-shared-link');
+  migrated.replacePage(page.owner_id, page.id, { filename: 'new.html', content: Buffer.from('<html>post-upgrade</html>') }, 1); migrated.close();
+  const rollback = path.join(root, 'rollback'); fs.cpSync(snapshot, rollback, { recursive: true });
+  const ownerDir = path.join(rollback, 'users', 'legacy');
+  assert.equal(fs.readFileSync(path.join(ownerDir, 'index.json'), 'utf8'), index);
+  assert.equal(fs.readFileSync(path.join(ownerDir, 'old-shared-link.html'), 'utf8'), '<html>old shared page</html>');
+  assert.equal(await verifyPassword({ auth: fs.readFileSync(path.join(ownerDir, 'auth.json'), 'utf8') }, 'legacy-password'), true);
+  assert.equal(fs.existsSync(path.join(rollback, 'sitepaste.sqlite')), false);
+});
+
+test('restore cannot resurrect saved sessions, API tokens, account links or already-used MFA codes',async t=>{
+  const {Auth}=require('../lib/auth'),{Tokens,SCOPES}=require('../lib/tokens'),{MFA,base32}=require('../lib/mfa');
+  const crypto=require('node:crypto');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'sitepaste-restore-auth-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const data=path.join(root,'live'),store=new Storage(data),owner=store.createUser('alice',await passwordAuth('restore-password-123')).id;
+  const key=crypto.randomBytes(32).toString('base64'),secret=base32(crypto.randomBytes(20));
+  store.db.prepare('UPDATE users SET email = ?, verified_at = ?, mfa_secret = ? WHERE id = ?').run('alice@example.test',new Date().toISOString(),new MFA(store,key).encrypt(owner,secret),owner);
+  new Auth(store,false).create(owner,true);const token=new Tokens(store).issue(owner,'Saved credential',SCOPES);
+  store.db.prepare('INSERT INTO account_links VALUES (?, ?, ?, ?, ?, NULL, ?)').run('test-hash',owner,'reset','{}',Date.now()+60000,0);store.close();
+  const snapshot=backup(data,path.join(root,'backups'),'operator:test',true),target=restore(snapshot,path.join(root,'restored'),'operator:test');
+  const copy=new Storage(target);t.after(()=>copy.close());
+  assert.equal(copy.db.prepare('SELECT COUNT(*) count FROM sessions').get().count,0);
+  assert.ok(copy.db.prepare('SELECT revoked_at FROM api_tokens WHERE id = ?').get(token.id).revoked_at);
+  assert.ok(copy.db.prepare('SELECT consumed_at FROM account_links').get().consumed_at);
+  assert.ok(copy.user('alice').mfa_counter>=Math.floor(Date.now()/30000));
+  assert.equal(await verifyPassword(copy.user('alice'),'restore-password-123'),true);
+  assert.ok(copy.db.prepare("SELECT actor FROM audit WHERE action = 'backup.restore'").get().actor==='operator:test');
+});

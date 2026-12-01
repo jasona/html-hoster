@@ -1,0 +1,37 @@
+services:
+  sitepaste:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      DATA_DIR: /app/data
+      PORT: "3000"
+      APP_ORIGIN: ${APP_ORIGIN:?Set the dedicated management HTTPS origin}
+      CONTENT_ORIGIN: ${CONTENT_ORIGIN:?Set the existing public hosting HTTPS origin}
+      CONTENT_ORIGIN_ALIASES: ${CONTENT_ORIGIN_ALIASES:-}
+      MFA_KEY: ${MFA_KEY:?Set a base64 key containing 32 random bytes}
+      MAIL_MODE: smtp
+      MAIL_FROM: ${MAIL_FROM:?Set the verified sender address}
+      SMTP_HOST: ${SMTP_HOST:?Set the SMTP hostname}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-5}
+    volumes:
+      - sitepaste-data:/app/data
+      - sitepaste-backups:/backups
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  sitepaste-data:
+  sitepaste-backups:
