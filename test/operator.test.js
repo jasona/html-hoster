@@ -1,0 +1,34 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const {promisify}=require('node:util');
+const {execFile}=require('node:child_process');
+const {Storage}=require('../lib/storage');
+const {Auth,passwordAuth}=require('../lib/auth');
+const {MFA,base32}=require('../lib/mfa');
+const {Tokens,SCOPES}=require('../lib/tokens');
+const {Mailer}=require('../lib/mail');
+const exec=promisify(execFile);
+
+test('operator entrypoint bootstraps roles, revokes lost-factor access and submits passwordless recovery to the local sink',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sitepaste-operator-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const store=new Storage(dir);t.after(()=>store.close());
+  const key=crypto.randomBytes(32).toString('base64'), owner=store.createUser('alice',await passwordAuth('operator-test-password')).id;
+  store.db.prepare('UPDATE users SET email = ?, verified_at = ? WHERE id = ?').run('alice@example.test',new Date().toISOString(),owner);
+  const auth=new Auth(store,false);auth.create(owner);
+  const command=(...args)=>exec(process.execPath,[path.resolve(__dirname,'../scripts/operator.js'),...args],{env:{...process.env,NODE_ENV:'development',DATA_DIR:dir,MFA_KEY:key,MAIL_MODE:'file',APP_ORIGIN:'http://localhost:3000'}});
+  await command('admin','alice');assert.equal(store.user('alice').role,'admin');assert.equal(store.db.prepare('SELECT COUNT(*) count FROM sessions WHERE owner_id = ?').get(owner).count,0);
+  const token=new Tokens(store).issue(owner,'Operator fixture',SCOPES);auth.create(owner,true);
+  store.db.prepare('UPDATE users SET mfa_secret = ? WHERE id = ?').run(new MFA(store,key).encrypt(owner,base32(crypto.randomBytes(20))),owner);
+  await command('reset-mfa','alice','Owner verified using original operator-held records');
+  assert.equal(store.user('alice').role,'user');assert.equal(store.user('alice').mfa_secret,null);
+  assert.ok(store.db.prepare('SELECT revoked_at FROM api_tokens WHERE id = ?').get(token.id).revoked_at);
+  assert.equal(store.db.prepare('SELECT COUNT(*) count FROM sessions WHERE owner_id = ?').get(owner).count,0);
+  const legacy=store.createUser('passwordless',{}).id;store.db.prepare('UPDATE users SET auth = NULL WHERE id = ?').run(legacy);
+  await command('recover','passwordless','recovered@example.test','Verified original deployment owner through trusted records');
+  const messages=new Mailer(dir).messages();assert.equal(messages.at(-1).to,'recovered@example.test');assert.match(messages.at(-1).text,/localhost:3000\/reset\?token=/);
+  const actions=store.db.prepare('SELECT actor, action FROM audit').all();assert.ok(actions.some(a=>a.action==='admin.bootstrap'&&a.actor.startsWith('operator:')));assert.ok(actions.some(a=>a.action==='operator.reset-mfa'));
+});

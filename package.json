@@ -4,10 +4,21 @@
   "description": "A tiny private pastebin for shareable standalone HTML pages.",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test",
+    "migrate": "node scripts/migrate.js",
+    "migrate:dry-run": "node scripts/migrate.js --dry-run",
+    "mcp": "node mcp/server.js",
+    "healthcheck": "node scripts/healthcheck.js",
+    "operator": "node scripts/operator.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "nodemailer": "^10.1.0",
+    "zod": "^3.25.76"
+  }
 }

@@ -20,6 +20,27 @@ document.querySelectorAll(".replace-form").forEach((form) => {
   replaceInput.addEventListener("change", () => {
     const file = replaceInput.files?.[0];
     replaceSubmit.disabled = !file;
-    replaceButton.textContent = file ? file.name : "Choose";
+    replaceButton.textContent = file ? file.name : "Choose replacement";
+  });
+});
+
+document.querySelectorAll('.copy-url').forEach(button => {
+  const label = button.dataset.label || button.textContent;
+  let timer;
+  button.addEventListener('click', async () => {
+    const field = button.closest('.share-box').querySelector('input');
+    try {
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(button.dataset.url);
+      else {
+        field.select();
+        if (!document.execCommand('copy')) throw new Error('Clipboard unavailable');
+      }
+      button.textContent = 'Copied';
+      clearTimeout(timer);
+      timer = setTimeout(() => { button.textContent = label; }, 2000);
+    } catch {
+      field.select();
+      button.textContent = 'Select & copy';
+    }
   });
 });
