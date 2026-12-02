@@ -145,11 +145,22 @@ function createApp(options = {}) {
       }
       return send(res, response.status, JSON.stringify(response.body), { 'Content-Type': 'application/json; charset=utf-8' });
     }
+    if (pathname === '/favicon.ico' && isRead) {
+      return reply(200, await fs.readFile(path.join(__dirname, 'public', 'slapbot-icon.jpg')), {
+        'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+    }
     if (pathname.startsWith('/assets/') && isRead) {
+      const assets = {
+        'styles.css': { type: 'text/css; charset=utf-8', cache: 'public, max-age=3600' },
+        'upload.js': { type: 'application/javascript; charset=utf-8', cache: 'public, max-age=3600' },
+        'slapbot-hero.jpg': { type: 'image/jpeg', cache: 'public, max-age=86400' },
+        'slapbot-icon.jpg': { type: 'image/jpeg', cache: 'public, max-age=86400' },
+      };
       const file = pathname.slice('/assets/'.length);
-      if (!['styles.css', 'upload.js'].includes(file)) return reply(404, 'Not found.');
+      const asset = Object.hasOwn(assets, file) ? assets[file] : null;
+      if (!asset) return reply(404, 'Not found.');
       return reply(200, await fs.readFile(path.join(__dirname, 'public', file)), {
-        'Content-Type': file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+        'Content-Type': asset.type, 'Cache-Control': asset.cache });
     }
     let session = auth.session(req);
     if (req.method === 'POST') {

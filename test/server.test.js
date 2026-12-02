@@ -245,3 +245,19 @@ test('POST /pages/delete enforces expectedRevision, keeps URL reserved, hides pu
   assert.equal((await fetch(`${origin}/alice/${page.slug}.html`)).status, 404);
   assert.equal(storage.db.prepare('SELECT COUNT(*) AS count FROM url_reservations WHERE owner_id = ? AND slug = ?').get(owner, page.slug).count, 1);
 });
+
+test('serves Slap-Bot brand assets and favicon with proper headers', async t => {
+  const { origin } = await app(t);
+  for (const route of ['/assets/slapbot-hero.jpg', '/assets/slapbot-icon.jpg', '/favicon.ico']) {
+    const res = await fetch(`${origin}${route}`);
+    assert.equal(res.status, 200, `${route} should return 200`);
+    assert.equal(res.headers.get('content-type'), 'image/jpeg');
+    const body = Buffer.from(await res.arrayBuffer());
+    assert.ok(body.length > 0, `${route} should return non-empty bytes`);
+  }
+  const loginRes = await fetch(`${origin}/login`);
+  assert.equal(loginRes.status, 200);
+  const loginHtml = await loginRes.text();
+  assert.match(loginHtml, /\/assets\/slapbot-hero\.jpg\?v=[a-f0-9]+/);
+  assert.match(loginHtml, /\/assets\/slapbot-icon\.jpg\?v=[a-f0-9]+/);
+});
